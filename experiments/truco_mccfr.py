@@ -12,8 +12,13 @@ progress line and logs to MLflow (experiment "truco-mccfr" or "truco-envido-mccf
 - entries and load of the table (information sets seen, fraction of the slots used) and rescales;
 - rss_gb and peak_rss_gb: the RAM the process really uses, now and at its peak.
 
-Checkpoints: every `--checkpoint-hours` (and at the end, or if the run stops on an error or
-Ctrl+C) the tables are written to `<run dir>/checkpoint_<iteration>/`, ignored by git. They are big
+Checkpoints: at every multiple of `--checkpoint-hours` of training since the run started (counted
+across resumes; and at the end, or if the run stops on an error or Ctrl+C) the tables are written
+to `<run dir>/checkpoint_<iteration>/`, ignored by git. `--dense-checkpoints` adds earlier ones,
+for a run expected to learn fast: every 10 minutes in the first hour, every 15 until hour 3 and
+every hour until hour 8 (DENSE_CHECKPOINTS); the regular ones are always kept. Each checkpoint is
+evaluated by experiments/truco_mccfr_eval.py --watch, which only sees the last one, so its
+`--interval-minutes` must be short for dense checkpoints. They are big
 (about 32 GB for the truco, 52 GB for the hand with envido, with 2**30 slots), so only the last one
 is kept: the new one is written to a temporary
 folder, renamed when complete, and only then the previous one is deleted. A crash while writing
@@ -31,13 +36,15 @@ iterations_per_second metric shows it.
 Usage, from the repo root:
     python experiments/truco_mccfr.py --hours 48
     python experiments/truco_mccfr.py --game hand --hours 48
-    python experiments/truco_mccfr.py --game hand --key closed_matas --capacity-log2 25 --hours 48
+    python experiments/truco_mccfr.py --game hand --key closed_matas --capacity-log2 25 \
+        --dense-checkpoints --hours 48
     python experiments/truco_mccfr.py --niveles 5 --capacity-log2 21 --iterations 10000000
     python experiments/truco_mccfr.py --resume results/mccfr/<run dir> --hours 24
 """
 
 import argparse
 import json
+import math
 import shutil
 import sys
 import time
@@ -59,8 +66,20 @@ DEFAULT_KEY = {"truco": "abstract", "hand": "full"}  # runs saved without "key" 
 CONFIG_FILE = "config.json"
 CHECKPOINT_PREFIX = "checkpoint_"
 TMP_CHECKPOINT = "checkpoint.tmp"
-STATE_FILE = "progress.json"  # inside each checkpoint: iteration and block reached
+STATE_FILE = "progress.json"  # inside each checkpoint: iteration, block and hours reached
 GB = 1e9
+# (until hour, every so many hours) before the regular checkpoints, with --dense-checkpoints.
+DENSE_CHECKPOINTS = ((1.0, 1 / 6), (3.0, 0.25), (8.0, 1.0))
+
+
+def next_checkpoint(hours: float, every: float, dense: bool) -> float:
+    """First checkpoint time after `hours` (hours of training since the run started)."""
+    eps = 1e-9
+    for until, step in (*(DENSE_CHECKPOINTS if dense else ()), (math.inf, every)):
+        t = (math.floor(hours / step + eps) + 1) * step
+        if t <= until + eps:
+            return t
+    raise AssertionError("the last step has no limit")
 
 
 def rss_gb() -> float:
@@ -85,14 +104,17 @@ def last_checkpoint(run_dir: Path) -> Path | None:
     return checkpoints[-1] if checkpoints else None
 
 
-def save_checkpoint(tables: mccfr.Tables, run_dir: Path, iteration: int, block: int) -> float:
+def save_checkpoint(
+    tables: mccfr.Tables, run_dir: Path, iteration: int, block: int, hours: float
+) -> float:
     """Writes the checkpoint safely and deletes the previous one; returns the seconds it took."""
     start = time.perf_counter()
     tmp = run_dir / TMP_CHECKPOINT
     if tmp.exists():
         shutil.rmtree(tmp)
     tables.save(tmp)
-    (tmp / STATE_FILE).write_text(json.dumps({"iteration": iteration, "block": block}))
+    progress = {"iteration": iteration, "block": block, "hours": hours}
+    (tmp / STATE_FILE).write_text(json.dumps(progress))
     previous = last_checkpoint(run_dir)
     tmp.rename(run_dir / f"{CHECKPOINT_PREFIX}{iteration:015d}")
     if previous is not None:
@@ -126,6 +148,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--iterations", type=int, help="stop after this many iterations in total")
     parser.add_argument("--hours", type=float, help="stop after this many hours (this session)")
     parser.add_argument("--checkpoint-hours", type=float, default=2.0)
+    parser.add_argument(
+        "--dense-checkpoints",
+        action="store_true",
+        help="more checkpoints in the first hours (DENSE_CHECKPOINTS); kept on --resume",
+    )
     parser.add_argument("--resume", type=Path, help="run dir of a previous run to continue")
     args = parser.parse_args()
     if args.iterations is None and args.hours is None:
@@ -166,6 +193,7 @@ def main() -> None:
         tables = mccfr.Tables.load(checkpoint)
         progress = json.loads((checkpoint / STATE_FILE).read_text())
         iteration, block = progress["iteration"], progress["block"]
+        hours_before = progress.get("hours", 0.0)  # older checkpoints did not save it
     else:
         config = {
             "game": args.game,
@@ -173,6 +201,7 @@ def main() -> None:
             "block": args.block,
             "seed": args.seed,
             "key": args.key,
+            "dense_checkpoints": args.dense_checkpoints,
         }
         if args.game == "truco":
             config.update(niveles=args.niveles)
@@ -187,6 +216,8 @@ def main() -> None:
         check_resources(table_bytes, run_dir)
         tables = mccfr.Tables.create(args.capacity_log2, num_actions)
         iteration = block = 0
+        hours_before = 0.0
+    dense = config.get("dense_checkpoints", False)
 
     game = config.get("game", "truco")  # runs from before stage 3 have no "game"
     key_mode = KEY_MODES[game][config.get("key", DEFAULT_KEY[game])]
@@ -214,7 +245,12 @@ def main() -> None:
             flush=True,
         )
 
-        session_start = last_checkpoint_time = time.time()
+        session_start = time.time()
+
+        def run_hours():
+            return hours_before + (time.time() - session_start) / 3600
+
+        checkpoint_at = next_checkpoint(hours_before, args.checkpoint_hours, dense)
         checkpointed_at = iteration if args.resume else None
         stop_reason = "done"
         try:
@@ -245,6 +281,7 @@ def main() -> None:
                     "rescales": int(tables.stats[mccfr.RESCALES]),
                     "rss_gb": rss_gb(),
                     "peak_rss_gb": peak_rss_gb(),
+                    "run_hours": run_hours(),
                 }
                 mlflow.log_metrics(metrics, step=iteration)
                 eta = ""
@@ -260,18 +297,18 @@ def main() -> None:
                 if tables.is_full:
                     stop_reason = "table full"
                     break
-                if time.time() - last_checkpoint_time >= args.checkpoint_hours * 3600:
-                    seconds = save_checkpoint(tables, run_dir, iteration, block)
+                if run_hours() >= checkpoint_at:
+                    seconds = save_checkpoint(tables, run_dir, iteration, block, run_hours())
                     mlflow.log_metric("checkpoint_seconds", seconds, step=iteration)
                     print(f"checkpoint written in {seconds:.0f} s", flush=True)
-                    last_checkpoint_time = time.time()
+                    checkpoint_at = next_checkpoint(run_hours(), args.checkpoint_hours, dense)
                     checkpointed_at = iteration
         except BaseException:  # error or Ctrl+C: keep what was learned (blocks are atomic)
             stop_reason = "error"
             raise
         finally:
             if iteration != checkpointed_at:
-                seconds = save_checkpoint(tables, run_dir, iteration, block)
+                seconds = save_checkpoint(tables, run_dir, iteration, block, run_hours())
                 mlflow.log_metric("checkpoint_seconds", seconds, step=iteration)
             mlflow.set_tag("stop_reason", stop_reason)
             print(f"{stop_reason}: checkpoint at iteration {iteration:,} in {run_dir}", flush=True)
