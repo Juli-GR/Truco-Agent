@@ -3,8 +3,10 @@
 `--game truco` (stage 2b) runs `truco.algorithms.mccfr` on the truco without envido, with the
 information abstraction by default (`--key abstract`; `--key exact` only fits small decks).
 `--game hand` (stage 3) runs `truco.algorithms.mccfr_hand` on the full hand with envido
-(truco_con_envido), always on the full deck and with its envido abstraction; `--niveles` and
-`--key` do not apply. Iterations run in blocks of `--block`; after each block the script prints a
+(truco_con_envido), always on the full deck (`--niveles` does not apply), with the key of
+truco.algorithms.hand_abstraction: `--key full` (default, needs 2**30 slots and still overflows
+them) or the coarser `--key closed_matas` (about 1.6e7 keys: use `--capacity-log2 25`).
+Iterations run in blocks of `--block`; after each block the script prints a
 progress line and logs to MLflow (experiment "truco-mccfr" or "truco-envido-mccfr"):
 - block_seconds and iterations_per_second (time per block, as a chart);
 - entries and load of the table (information sets seen, fraction of the slots used) and rescales;
@@ -29,6 +31,7 @@ iterations_per_second metric shows it.
 Usage, from the repo root:
     python experiments/truco_mccfr.py --hours 48
     python experiments/truco_mccfr.py --game hand --hours 48
+    python experiments/truco_mccfr.py --game hand --key closed_matas --capacity-log2 25 --hours 48
     python experiments/truco_mccfr.py --niveles 5 --capacity-log2 21 --iterations 10000000
     python experiments/truco_mccfr.py --resume results/mccfr/<run dir> --hours 24
 """
@@ -44,13 +47,15 @@ from pathlib import Path
 import mlflow
 import psutil
 
-from truco.algorithms import mccfr, mccfr_hand
+from truco.algorithms import hand_abstraction, mccfr, mccfr_hand
 from truco.games import truco_numba as tn
 from truco.games.cards import NUM_TRUCO_LEVELS
 from truco.tracking import REPO_ROOT, setup_experiment
 
 EXPERIMENTS = {"truco": "truco-mccfr", "hand": "truco-envido-mccfr"}
 NUM_ACTIONS = {"truco": tn.MAX_ACTIONS, "hand": mccfr_hand.NUM_ACTIONS}
+KEY_MODES = {"truco": mccfr.KEY_MODES, "hand": hand_abstraction.KEY_MODES}
+DEFAULT_KEY = {"truco": "abstract", "hand": "full"}  # runs saved without "key" used these
 CONFIG_FILE = "config.json"
 CHECKPOINT_PREFIX = "checkpoint_"
 TMP_CHECKPOINT = "checkpoint.tmp"
@@ -99,7 +104,10 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--game", choices=EXPERIMENTS, default="truco")
     parser.add_argument("--niveles", type=int, default=NUM_TRUCO_LEVELS)
-    parser.add_argument("--key", choices=mccfr.KEY_MODES, default="abstract")
+    parser.add_argument(
+        "--key",
+        help="truco: abstract (default) or exact; hand: full (default) or closed_matas",
+    )
     parser.add_argument(
         "--capacity-log2",
         type=int,
@@ -122,6 +130,10 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.iterations is None and args.hours is None:
         parser.error("give --iterations and/or --hours")
+    if args.key is None:
+        args.key = DEFAULT_KEY[args.game]
+    elif args.key not in KEY_MODES[args.game]:
+        parser.error(f"--key for --game {args.game}: one of {', '.join(KEY_MODES[args.game])}")
     return args
 
 
@@ -160,12 +172,13 @@ def main() -> None:
             "capacity_log2": args.capacity_log2,
             "block": args.block,
             "seed": args.seed,
+            "key": args.key,
         }
         if args.game == "truco":
-            config.update(niveles=args.niveles, key=args.key)
+            config.update(niveles=args.niveles)
             name = f"niveles{args.niveles}_{args.key}"
         else:
-            name = "hand"
+            name = f"hand_{args.key}"
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         run_dir = REPO_ROOT / "results" / "mccfr" / f"{stamp}_{name}"
         run_dir.mkdir(parents=True)
@@ -176,16 +189,16 @@ def main() -> None:
         iteration = block = 0
 
     game = config.get("game", "truco")  # runs from before stage 3 have no "game"
+    key_mode = KEY_MODES[game][config.get("key", DEFAULT_KEY[game])]
     if game == "truco":
         deck = tn.make_deck(config["niveles"])
-        key_mode = mccfr.KEY_MODES[config["key"]]
 
         def train(first, size, seed):
             return mccfr.train(tables, deck, first, size, seed, key_mode, args.threads)
     else:
 
         def train(first, size, seed):
-            return mccfr_hand.train(tables, first, size, seed, args.threads)
+            return mccfr_hand.train(tables, first, size, seed, args.threads, key_mode)
 
     setup_experiment(EXPERIMENTS[game])
     run_id = config.get("mlflow_run_id")

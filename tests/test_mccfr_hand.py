@@ -5,6 +5,7 @@ import pytest
 import truco.games.hand  # noqa: F401  (registers the game)
 from truco.agents.hand_rivales import HAND_RIVALES
 from truco.algorithms import mccfr, mccfr_hand
+from truco.algorithms.hand_abstraction import KEY_MODES
 from truco.evaluation.arena import play_match
 from truco.games.truco import sample_deal
 
@@ -34,12 +35,23 @@ def test_training_is_reproducible():
     np.testing.assert_array_equal(results[0][1], results[1][1])
 
 
-def test_policy_plays_legal_actions_and_beats_random(tmp_path):
+def test_closed_matas_key_reaches_fewer_entries():
+    entries = {}
+    for name, mode in KEY_MODES.items():
+        tables = mccfr_hand.create_tables(22)
+        mccfr_hand.train(tables, 0, 3000, 0, key_mode=mode)
+        entries[name] = tables.num_entries
+    assert entries["closed_matas"] < entries["full"]
+
+
+@pytest.mark.parametrize("key_mode", KEY_MODES.values())
+def test_policy_plays_legal_actions_and_beats_random(tmp_path, key_mode):
     game = pyspiel.load_game("truco_con_envido")
     trained = mccfr_hand.create_tables(25)
-    assert mccfr_hand.train(trained, 0, 100_000, 0, threads=4) == 100_000
+    assert mccfr_hand.train(trained, 0, 100_000, 0, threads=4, key_mode=key_mode) == 100_000
     trained.save(tmp_path / "ckpt")
-    policy = mccfr_hand.HandMCCFRPolicy(mccfr.Tables.load(tmp_path / "ckpt", read_only=True))
+    tables = mccfr.Tables.load(tmp_path / "ckpt", read_only=True)
+    policy = mccfr_hand.HandMCCFRPolicy(tables, key_mode)
 
     rng = np.random.default_rng(0)
     states = []
