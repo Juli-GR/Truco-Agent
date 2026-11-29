@@ -21,6 +21,12 @@ The truco fields keep their meaning, but the key is packed in mixed radix (each 
 its number of values) instead of bits: the 58 bits of the truco key leave no room for the envido,
 while in mixed radix everything takes about 61.3 bits.
 
+A coarser key, CLOSED_MATAS (`close_tricks`), replaces the two cards of each closed trick by the
+trick's result for the player (WIN, LOSE or PARDA) and the opponent's card in MATAS_BUCKET: the
+four matas exact, then 3-2, 1f to 10 and 7f to 4. The player's own played cards are forgotten; its
+remaining cards and a card alone on the table stay exact, so the actions of merged information sets
+are still equal. It reaches about 85 times fewer keys (experiments/hand_keys_count.py).
+
 This module is the reference implementation, on the OpenSpiel state; the fast simulator
 (truco/games/hand_numba.py) must compute the same keys.
 """
@@ -29,7 +35,7 @@ import numpy as np
 
 from truco.algorithms.abstraction import NONE, abstract_key
 from truco.games import envido
-from truco.games.cards import MAX_TANTOS, NUM_CARDS, tantos, truco_level
+from truco.games.cards import HAND_SIZE, MAX_TANTOS, NUM_CARDS, tantos, truco_level
 from truco.games.hand import HandState
 
 E, R = envido.Action.ENVIDO, envido.Action.REAL_ENVIDO
@@ -66,6 +72,15 @@ FIELD_SIZES = np.array([size for size, _ in _FIELDS], dtype=np.int64)
 FIELD_OFFSET = np.array([offset for _, offset in _FIELDS], dtype=np.int64)
 assert np.prod(FIELD_SIZES.astype(float)) < 2**63
 
+# Keys: FULL (abstract_hand_key as is) or CLOSED_MATAS (close_tricks).
+FULL, CLOSED_MATAS = 0, 1
+KEY_MODES = {"full": FULL, "closed_matas": CLOSED_MATAS}
+TRICKS_FIELD = 5  # first field of the tricks' cards: [mine, opponent's] for each trick
+WIN, LOSE, PARDA = 0, 1, 2  # result of a closed trick for the player
+# Opponent's card of a closed trick, by truco level (0 = 1e): 1e, 1b, 7e, 7o, then 3-2,
+# 1f-12-11-10, 7f-6-5-4. The values fit the card fields.
+MATAS_BUCKET = np.array([0, 1, 2, 3, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6], dtype=np.int64)
+
 
 def pack_key(key: tuple[int, ...]) -> int:
     """The key as a single non-negative integer (fits in an int64), in mixed radix."""
@@ -99,9 +114,25 @@ def envido_field(state: HandState, player: int) -> int:
     return RIVAL_30 if rival is not None and rival >= 30 else RESOLVED
 
 
-def abstract_hand_key(state: HandState, player: int) -> tuple[int, ...]:
+def close_tricks(key: tuple[int, ...]) -> tuple[int, ...]:
+    """The CLOSED_MATAS key from the FULL one: each closed trick becomes (result for the player,
+    MATAS_BUCKET of the opponent's card). A lower level is a stronger card."""
+    fields = list(key)
+    for t in range(HAND_SIZE):
+        mine, theirs = fields[TRICKS_FIELD + 2 * t], fields[TRICKS_FIELD + 2 * t + 1]
+        if mine == NONE or theirs == NONE:
+            continue
+        result = WIN if mine < theirs else LOSE if mine > theirs else PARDA
+        fields[TRICKS_FIELD + 2 * t] = result
+        fields[TRICKS_FIELD + 2 * t + 1] = int(MATAS_BUCKET[theirs])
+    return tuple(fields)
+
+
+def abstract_hand_key(state: HandState, player: int, mode: int = FULL) -> tuple[int, ...]:
     """Key of the information set of `player` in `state` (a decision node of `player`): the truco
-    key, the envido field and the tantos field (see the module docstring)."""
+    key, the envido field and the tantos field (see the module docstring), with the closed tricks
+    coarsened if `mode` is CLOSED_MATAS."""
     open_ = state.envido_pending or (not state.envido_calls and state.can_call_envido(player))
     own = int(TANTOS_RANGES[tantos(state.cards[player])]) if open_ else NONE
-    return (*abstract_key(state.truco, player), envido_field(state, player), own)
+    key = (*abstract_key(state.truco, player), envido_field(state, player), own)
+    return close_tricks(key) if mode == CLOSED_MATAS else key

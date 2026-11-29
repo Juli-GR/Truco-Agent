@@ -58,6 +58,9 @@ NUM_TRUCO_FIELDS = len(TRUCO_FIELD_BITS)
 KEY_FIELD_SIZES = ha.FIELD_SIZES
 KEY_FIELD_OFFSET = ha.FIELD_OFFSET
 TANTOS_RANGES = ha.TANTOS_RANGES
+FULL, CLOSED_MATAS = ha.FULL, ha.CLOSED_MATAS
+TRICKS_FIELD = ha.TRICKS_FIELD
+MATAS_BUCKET = ha.MATAS_BUCKET
 
 
 @njit(cache=True)
@@ -279,9 +282,26 @@ def _envido_field(s, player):
 
 
 @njit(cache=True)
-def info_key(s, player):
+def _close_tricks(fields):
+    """hand_abstraction.close_tricks on the unpacked fields, in place."""
+    for t in range(HAND_SIZE):
+        mine = fields[TRICKS_FIELD + 2 * t]
+        theirs = fields[TRICKS_FIELD + 2 * t + 1]
+        if mine < 0 or theirs < 0:
+            continue
+        if mine < theirs:
+            fields[TRICKS_FIELD + 2 * t] = ha.WIN
+        elif mine > theirs:
+            fields[TRICKS_FIELD + 2 * t] = ha.LOSE
+        else:
+            fields[TRICKS_FIELD + 2 * t] = ha.PARDA
+        fields[TRICKS_FIELD + 2 * t + 1] = MATAS_BUCKET[theirs]
+
+
+@njit(cache=True)
+def info_key(s, player, mode=FULL):
     """Abstract key of `player`'s information set, packed: equals
-    pack_key(abstract_hand_key(state, player)) of truco.algorithms.hand_abstraction."""
+    pack_key(abstract_hand_key(state, player, mode)) of truco.algorithms.hand_abstraction."""
     fields = np.empty(len(KEY_FIELD_SIZES), dtype=np.int64)
     packed = tn.info_key(s, player)
     for k in range(NUM_TRUCO_FIELDS - 1, -1, -1):
@@ -291,6 +311,8 @@ def info_key(s, player):
     fields[NUM_TRUCO_FIELDS] = _envido_field(s, player)
     open_ = envido_pending(s) or can_call_envido(s, player)
     fields[NUM_TRUCO_FIELDS + 1] = TANTOS_RANGES[s[TANTOS + player]] if open_ else -1
+    if mode == CLOSED_MATAS:
+        _close_tricks(fields)
 
     key = 0
     for k in range(len(KEY_FIELD_SIZES)):

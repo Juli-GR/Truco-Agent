@@ -6,6 +6,7 @@ import pytest
 
 import truco.games.hand  # noqa: F401  (registers the game)
 from truco.algorithms.hand_abstraction import (
+    KEY_MODES,
     abstract_actions,
     abstract_hand_key,
     card_of_level,
@@ -61,7 +62,9 @@ def test_plays_like_the_openspiel_game(game):
             player = state.current_player()
             assert hn.current_player(s) == player
             assert legal(s) == state.legal_actions()
-            assert hn.info_key(s, player) == pack_key(abstract_hand_key(state, player))
+            for mode in KEY_MODES.values():
+                expected = pack_key(abstract_hand_key(state, player, mode))
+                assert hn.info_key(s, player, mode) == expected
             out = np.empty(hn.MAX_ACTIONS, dtype=np.int64)
             assert out[: hn.abstract_legal_actions(s, out)].tolist() == abstract_actions(state)
             if out[0] < NUM_TRUCO_LEVELS:
