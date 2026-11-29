@@ -24,7 +24,14 @@ from pathlib import Path
 
 import mlflow
 import pyspiel
-from truco_mccfr import CONFIG_FILE, EXPERIMENTS, STATE_FILE, last_checkpoint
+from truco_mccfr import (
+    CONFIG_FILE,
+    DEFAULT_KEY,
+    EXPERIMENTS,
+    KEY_MODES,
+    STATE_FILE,
+    last_checkpoint,
+)
 
 import truco.games.hand  # noqa: F401  (registers the game)
 import truco.games.truco  # noqa: F401  (registers the game)
@@ -40,12 +47,14 @@ def evaluate(checkpoint: Path, config: dict, num_deals: int, seed: int) -> None:
     print(f"{checkpoint.name} (iteration {iteration:,}), {num_deals:,} duplicate deals", flush=True)
     start = time.perf_counter()
     tables = mccfr.Tables.load(checkpoint, read_only=True)
-    if config.get("game", "truco") == "truco":
-        policy = mccfr.MCCFRPolicy(tables, mccfr.KEY_MODES[config["key"]])
+    game_name = config.get("game", "truco")
+    key_mode = KEY_MODES[game_name][config.get("key", DEFAULT_KEY[game_name])]
+    if game_name == "truco":
+        policy = mccfr.MCCFRPolicy(tables, key_mode)
         game = pyspiel.load_game("truco", {"niveles": config["niveles"]})
         rivals = RIVALES
     else:
-        policy = mccfr_hand.HandMCCFRPolicy(tables)
+        policy = mccfr_hand.HandMCCFRPolicy(tables, key_mode)
         game = pyspiel.load_game("truco_con_envido")
         rivals = HAND_RIVALES
 
