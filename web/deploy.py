@@ -14,7 +14,7 @@ from pathlib import Path
 from huggingface_hub import HfApi
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-IGNORE = ["**/__pycache__/**", "**/*.pyc", "logs/**", "deploy.py"]
+IGNORE = ["**/__pycache__/**", "**/*.pyc", "logs/**", "policy/**", "deploy.py", "prepare.py"]
 
 
 def main() -> None:

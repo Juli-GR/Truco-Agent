@@ -62,6 +62,7 @@ ENVIDO_EVEN_MARGIN = 3  # difference of tantos that still counts as even
 WEB_DIR = Path(__file__).parent
 CARDS_DIR = WEB_DIR / "assets" / "cards"
 LOG_DIR = WEB_DIR / "logs"
+POLICY_DIR = WEB_DIR / "policy"  # the table downloaded from POLICY_REPO
 LOG_EVERY_MINUTES = 5
 LABELS = {
     Action.PASO: "Paso",
@@ -642,7 +643,8 @@ def policy_dir(arg: Path | None) -> Path:
         raise SystemExit("Pass --policy <dir> or set POLICY_REPO")
     from huggingface_hub import snapshot_download
 
-    return Path(snapshot_download(repo_id=repo))
+    # Into the project, where web/prepare.py leaves it at build time: then it is only checked.
+    return Path(snapshot_download(repo_id=repo, local_dir=POLICY_DIR))
 
 
 def main() -> None:
