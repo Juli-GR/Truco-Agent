@@ -1,0 +1,26 @@
+# Render Blueprint of the TrucoBot page (web/), on the free plan.
+# POLICY_REPO, LOG_REPO and HF_TOKEN are asked for when the Blueprint is created (sync: false).
+services:
+  - type: web
+    name: trucobot
+    runtime: python
+    plan: free
+    buildCommand: pip install -r web/requirements.txt && python web/prepare.py
+    startCommand: python web/app.py
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: PYTHONPATH # the truco package, not installed
+        value: /opt/render/project/src
+      - key: GRADIO_SERVER_NAME
+        value: 0.0.0.0
+      - key: GRADIO_SERVER_PORT # Render's default port
+        value: "10000"
+      - key: NUMBA_CPU_NAME # numba's cache from the build is reused on another CPU
+        value: generic
+      - key: POLICY_REPO
+        sync: false
+      - key: LOG_REPO
+        sync: false
+      - key: HF_TOKEN
+        sync: false

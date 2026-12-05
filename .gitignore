@@ -16,6 +16,8 @@ runs/
 mlflow.db
 mlartifacts/
 mlruns/
+web/logs/
+web/policy/
 
 # LaTeX (auxiliares; el .tex sí se versiona)
 informe/**/*.aux
