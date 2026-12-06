@@ -8,7 +8,8 @@ mccfr_hand.HandMCCFRPolicy does with the training tables.
 The page has three columns: the score and the hand's events; the table (the bot's cards face down
 at the top with what it says in a speech bubble, the cards played in the middle, the player's
 cards at the bottom); and a panel with a button per legal call. Cards are played by touching them,
-which in a window of calls also means not calling (paso).
+which in a window of calls also means not calling (paso). On a phone the columns stack: the table,
+then the calls, then the score and events.
 
 Each finished hand is appended as one JSON line to logs/; with LOG_REPO set the folder is also
 uploaded to that Hugging Face dataset every few minutes (a Space's disk is erased on restart).
@@ -28,7 +29,6 @@ import threading
 import uuid
 from datetime import UTC, datetime
 from functools import partial
-from itertools import permutations
 from pathlib import Path
 
 import gradio as gr
@@ -54,11 +54,6 @@ from truco.games.cards import suit as card_suit
 from truco.games.hand import Action
 
 HUMAN, BOT = 0, 1
-# Columns of the chart of points by who had the better cards (see `advantage`).
-HUMAN_AHEAD, EVEN, BOT_AHEAD = 0, 1, 2
-ADVANTAGE_LABELS = ("Ventaja tuya", "Parejo", "Ventaja del bot")
-TRUCO_AHEAD_SHARE = 2 / 3  # share of the ways of playing the cards won, to count as ahead
-ENVIDO_EVEN_MARGIN = 3  # difference of tantos that still counts as even
 WEB_DIR = Path(__file__).parent
 CARDS_DIR = WEB_DIR / "assets" / "cards"
 LOG_DIR = WEB_DIR / "logs"
@@ -115,49 +110,90 @@ footer { display: none !important; }
 .mesa img { image-rendering: pixelated; border-radius: 5px; }
 .mesa .hueco { border: 2px dashed rgba(255, 255, 255, 0.2); border-radius: 6px;
                box-sizing: border-box; }
-.mesa .jugable { cursor: pointer; transition: transform 0.1s; }
-.mesa .jugable:hover { transform: translateY(-12px); }
+.mesa .jugable { cursor: pointer; transition: transform 0.1s; touch-action: manipulation; }
+@media (hover: hover) { .mesa .jugable:hover { transform: translateY(-12px); } }
+/* A touch screen has no hover: the cards that can be touched are outlined instead. */
+@media (hover: none) { .mesa img.jugable { box-shadow: 0 0 0 3px #facc15; } }
 .mesa .perdio { filter: brightness(0.45); }
 .mesa .lado { position: relative; }
 .mesa .baraja { position: absolute; z-index: 5; }
 .mesa .baraja.arriba { left: 9%; top: calc(18px + var(--h) * 0.4); }
 .mesa .baraja.abajo { right: 9%; bottom: calc(18px + var(--h) * 0.4); }
 .mesa .baraja img { box-shadow: 3px 3px 0 #d8d2c0, 6px 6px 0 #b9b3a2; }
-.mesa .globo { position: absolute; left: calc(100% + 24px); top: 50%; z-index: 6;
-               transform: translateY(-50%); background: #fff; color: #111;
+/* The bubble covers the bot's cards, its center on theirs, no wider than them (wrapping its
+   text), so it does not cover the score beside them on a phone. */
+.mesa .globo { position: absolute; left: 50%; top: 50%; z-index: 6;
+               transform: translate(-50%, -50%); background: #fff; color: #111;
                border-radius: 16px; padding: 10px 16px; font-size: 1.2rem; font-weight: 700;
-               white-space: nowrap; box-shadow: 0 3px 8px rgba(0, 0, 0, 0.35); }
-.mesa .globo::before { content: ""; position: absolute; left: -12px; top: calc(50% - 7px);
-                       border: 7px solid transparent; border-right: 7px solid #fff;
-                       border-right-width: 12px; border-left-width: 0; }
-/* A narrow table has no room at the right of the cards: the bubble goes over them. */
-@container (max-width: 820px) {
-    .mesa .globo { left: 50%; transform: translate(-50%, -50%); }
-    .mesa .globo::before { display: none; }
-}
+               width: max-content; max-width: calc(3 * var(--w) + 16px); box-sizing: border-box;
+               text-align: center; box-shadow: 0 3px 8px rgba(0, 0, 0, 0.35); }
 .paso, .paso button { background: #6b7280 !important; color: #fff !important; }
 .truco, .truco button { background: #b91c1c !important; color: #fff !important; }
 .envido, .envido button { background: #c2570c !important; color: #fff !important; }
 .mazo, .mazo button { background: #374151 !important; color: #fff !important; }
 .columna-izquierda { height: calc(100vh - 40px); flex-wrap: nowrap !important; }
 .registro { flex: 1 1 0 !important; min-height: 0; overflow-y: auto; }
-.grafico-bloque { flex: none !important; }
-.grafico .titulo { font-weight: 600; margin-bottom: 8px; }
-.grafico .columnas { display: flex; gap: 12px; align-items: flex-start; }
-.grafico .columna { flex: 1; display: flex; flex-direction: column; align-items: center;
-                    gap: 4px; font-size: 0.8rem; text-align: center; }
-.grafico .etiqueta { min-height: 2.6em; line-height: 1.3em; }
-.grafico .total { font-weight: 700; font-size: 0.9rem; }
-.grafico .barra { width: 100%; max-width: 56px; height: 150px; border-radius: 6px;
-                  overflow: hidden; display: flex; flex-direction: column-reverse;
-                  background: rgba(128, 128, 128, 0.25); }
-.grafico .gano { background: #3a9d5d; }
-.grafico .perdio { background: #c0504d; }
-.grafico .gano, .grafico .perdio { color: #fff; font-size: 0.75rem; display: flex;
-                                   align-items: center; justify-content: center; }
-.grafico .leyenda { display: flex; gap: 14px; margin-top: 10px; font-size: 0.8rem; }
-.grafico .muestra { display: inline-block; width: 10px; height: 10px; border-radius: 2px;
-                    margin-right: 5px; }
+/* Score: "8 - 14" in large digits, each player's name under its points, "(mano)" below. */
+.marcador { display: inline-grid; grid-template-columns: auto auto auto; column-gap: 0.5em;
+            text-align: center; font-size: 1rem; }
+.marcador .tanto { font-size: 2.8rem; font-weight: 800; line-height: 1.1; }
+.marcador .mano { grid-column: 1 / -1; font-size: 0.85rem; opacity: 0.7; }
+.marcador .mano.vos { justify-self: start; }
+.marcador .mano.bot { justify-self: end; }
+.marcador-mesa { display: none; }
+button { touch-action: manipulation; }
+/* Computer: the table fills the window's height, with the same margin below as above it
+   (--alto, set by TABLE_JS), and the cards grow with it, up to what fits in its width. */
+@media (min-width: 769px) {
+    .mesa { height: var(--alto, 85vh); min-height: 0;
+            --h: min((var(--alto, 85vh) - 150px) / 4.2, 15cqw * 113 / 73); }
+}
+/* Phone: one screen without scrolling: the title, the table (with the score beside the bot's
+   cards) and, at the bottom, the calls in two columns, in a box of fixed height (3 rows, the most
+   calls at once is 6) so the table does not change size between turns. The table takes the
+   height left (--alto, set by TABLE_JS) and its cards are sized by it and by its width (20cqw
+   each). No events and no score column: the left column dissolves (display: contents) so that
+   its title can go first. The deck is as large as a card, beside the hand at the usual distance
+   between cards, even if that puts part of it outside the table. */
+@media (max-width: 768px) {
+    html, body { overflow: hidden; }
+    .principal { flex-direction: column !important; flex-wrap: nowrap !important; }
+    .principal > .columna-mesa, .principal > .columna-cantos { width: 100% !important;
+                                                              min-width: 0 !important;
+                                                              flex: none !important; }
+    .columna-izquierda { display: contents !important; }
+    .titulo { order: 0; }
+    .titulo h1 { font-size: 1.3rem; margin: 0; }
+    .titulo p { font-size: 0.8rem; margin: 0; }
+    .columna-mesa { order: 1; }
+    .columna-cantos { order: 2; display: grid !important; grid-template-columns: 1fr 1fr;
+                      gap: 6px; align-content: start; height: 150px; overflow: hidden; }
+    .columna-cantos > * { min-width: 0 !important; }
+    .columna-cantos .estado, .columna-cantos .nueva-mano { grid-column: 1 / -1; }
+    .columna-cantos .estado { font-size: 0.8rem; }
+    .columna-cantos button { font-size: 0.85rem; padding: 6px 8px; min-height: 36px; }
+    .titulo-cantos, .registro, .marcador-columna { display: none !important; }
+    /* The score fills the gap at the right of the bot's cards (as tall as a card, as wide as
+       the margin minus the gap between cards), centered in it; sized by the cards' height, so
+       it always fits (about 0.75 of it in height). */
+    .marcador-mesa { display: flex; flex-direction: column; align-items: center;
+                     justify-content: center; position: absolute; top: 10px; right: 0;
+                     z-index: 4; height: var(--h); color: #fff; line-height: 1.1;
+                     width: calc(10px + (100cqw - 3 * var(--w) - 16px) / 2 - 8px); }
+    .marcador-mesa .tanto { font-size: calc(var(--h) * 0.21); font-weight: 800; }
+    .marcador-mesa .nombre { font-size: calc(var(--h) * 0.09); }
+    .marcador-mesa .mano { font-size: calc(var(--h) * 0.08); opacity: 0.7; }
+    .mesa { height: var(--alto, 60vh); min-height: 0; padding: 10px; gap: 10px;
+            border-radius: 12px; --h: min((var(--alto, 60vh) - 90px) / 4.1, 20cqw * 113 / 73); }
+    .mesa .fila { gap: 8px; }
+    .mesa .centro { padding: 10px 12px; gap: 8px; }
+    /* 10px of padding + the hand's margin, minus the gap of 8px and the deck (and its shadow of
+       6px, on its right: towards the hand at the top left, away from it at the bottom right). */
+    .mesa .baraja { --margen: calc(10px + (100cqw - 3 * var(--w) - 16px) / 2); }
+    .mesa .baraja.arriba { top: 10px; left: calc(var(--margen) - 14px - var(--w)); }
+    .mesa .baraja.abajo { bottom: 10px; right: calc(var(--margen) - 8px - var(--w)); }
+    .mesa .globo { font-size: 1rem; padding: 8px 12px; }
+}
 """
 # Clicks on a playable element of the table (a card, or the deck to go to the mazo) send its
 # action to Python (listened on the table, which survives the re-renders of its content).
@@ -166,6 +202,24 @@ element.addEventListener('click', (event) => {
     const target = event.target.closest('[data-action]');
     if (target) trigger('click', {action: Number(target.dataset.action)});
 });
+// The table's height. Computer: the window's, minus the same margin below as there is above
+// it. Phone: what makes the calls below it end 8px above the window's bottom edge.
+const fit = () => {
+    const mesa = element.querySelector('.mesa');
+    const calls = document.querySelector('.columna-cantos');
+    if (window.matchMedia('(max-width: 768px)').matches && mesa && calls) {
+        const height = mesa.getBoundingClientRect().height;
+        const room = window.innerHeight - 8 - calls.getBoundingClientRect().bottom;
+        element.style.setProperty('--alto', `${height + room}px`);
+        return;
+    }
+    const top = element.getBoundingClientRect().top + window.scrollY;
+    element.style.setProperty('--alto', `${window.innerHeight - 2 * top}px`);
+};
+window.addEventListener('resize', fit);
+fit();
+setTimeout(fit, 500);  // once the page around it has settled
+setTimeout(fit, 1500);
 """
 
 
@@ -215,6 +269,8 @@ class HandLog:
                 every=LOG_EVERY_MINUTES,
             )
             self.lock = scheduler.lock  # so a file is not uploaded halfway written
+        upload = f", uploaded to {repo} every {LOG_EVERY_MINUTES} min" if repo else ", not uploaded"
+        print(f"Hands logged to {self.path}{upload}", flush=True)
 
     def write(self, record: dict) -> None:
         with self.lock, self.path.open("a") as f:
@@ -256,46 +312,6 @@ def points_won(state) -> list[int]:
     return won
 
 
-def truco_win_share(mano: int, cards) -> float:
-    """Fraction of the 36 ways of playing the cards (each player's order of its 3 cards) in which
-    the human wins the truco, playing the hand without calls on the simulator (so the rules of
-    pardas and of the mano apply)."""
-    wins = 0
-    orders = list(permutations(range(HAND_SIZE)))
-    actions = np.empty(hn.MAX_ACTIONS, dtype=np.int64)
-    for human_order in orders:
-        for bot_order in orders:
-            order = [[cards[HUMAN][i] for i in human_order], [cards[BOT][i] for i in bot_order]]
-            s = hn.new_state(mano, np.array(cards[HUMAN]), np.array(cards[BOT]))
-            while (player := hn.current_player(s)) != hn.TERMINAL:
-                n = hn.legal_actions(s, actions)
-                if hn.PASO in actions[:n]:  # a window of calls: nobody calls
-                    hn.apply_action(s, hn.PASO)
-                else:
-                    hn.apply_action(s, order[player].pop(0))
-            wins += hn.returns(s, HUMAN) > 0
-    return wins / len(orders) ** 2
-
-
-def advantage(state, part: str) -> int:
-    """Who had the better cards for a part of the hand: HUMAN_AHEAD, EVEN or BOT_AHEAD. For the
-    truco, who wins the hand in at least TRUCO_AHEAD_SHARE of the ways of playing the cards; for
-    the envido, the tantos."""
-    if part == "truco":
-        share = truco_win_share(state.mano, state.cards)
-        if share >= TRUCO_AHEAD_SHARE:
-            return HUMAN_AHEAD
-        if share <= 1 - TRUCO_AHEAD_SHARE:
-            return BOT_AHEAD
-        return EVEN
-    difference = tantos(state.cards[HUMAN]) - tantos(state.cards[BOT])
-    if difference > ENVIDO_EVEN_MARGIN:
-        return HUMAN_AHEAD
-    if difference < -ENVIDO_EVEN_MARGIN:
-        return BOT_AHEAD
-    return EVEN
-
-
 class Session:
     """A visitor's match: the current hand, the points won and what happened in the hand."""
 
@@ -303,8 +319,6 @@ class Session:
         self.id = uuid.uuid4().hex
         self.rng = np.random.default_rng()
         self.score = [0, 0]
-        # Points won by each player, by who had the better cards for that part of the hand.
-        self.by_advantage = [[0, 0] for _ in ADVANTAGE_LABELS]
         self.hands = 0
         self.first_mano = int(self.rng.integers(2))
         self.new_hand()
@@ -385,8 +399,6 @@ class Session:
         won = points_won(self.state)
         self.score[HUMAN] += won[HUMAN]
         self.score[BOT] += won[BOT]
-        for part, winner, points in scoring(self.state):
-            self.by_advantage[advantage(self.state, part)][winner] += points
         self.hands += 1
         LOG.write(
             {
@@ -491,6 +503,7 @@ def table_html(session: Session) -> str:
     human_hand = [_card_html(c, c in playable) for c in state.cards_left[HUMAN]]
     rows = [
         '<div class="mesa">',
+        score_table_html(session),  # shown only on a phone
         _deck_html(state.mano, Action.MAZO in session.legal_actions()),
         _side(_row(bot_hand), bubble),
         '<div class="centro">',
@@ -508,36 +521,30 @@ def _side(hand: str, bubble: str) -> str:
     return f'<div class="lado">{hand}{bubble}</div>'
 
 
-def chart_html(session: Session) -> str:
-    """Stacked bars, one per advantage: the share of the points that the human won (bottom) and
-    lost (top), with the total points played under that advantage below its label."""
-    columns = []
-    for label, (human, bot) in zip(ADVANTAGE_LABELS, session.by_advantage, strict=True):
-        total = human + bot
-        bar = ""
-        if total:
-            won = 100 * human / total
-            text = f"{won:.0f}%" if won >= 12 else ""  # only where the text fits
-            bar = (
-                f'<div class="gano" style="height:{won:.1f}%">{text}</div>'
-                f'<div class="perdio" style="height:{100 - won:.1f}%"></div>'
-            )
-        columns.append(
-            f'<div class="columna"><div class="barra">{bar}</div>'
-            f'<div class="etiqueta">{label}</div><div class="total">{total} pts</div></div>'
-        )
+def score_html(session: Session) -> str:
+    """The score in large digits with the players' names under them, and "(mano)" under the one
+    who is mano (spanning the row, so it does not widen its column). In the left column, on a
+    computer (on a phone, score_table_html)."""
+    human, bot = session.score
+    side = "vos" if session.state.mano == HUMAN else "bot"
     return (
-        '<div class="grafico"><div class="titulo">Puntos según quién tenía mejores cartas</div>'
-        f'<div class="columnas">{"".join(columns)}</div>'
-        '<div class="leyenda"><span><span class="muestra gano"></span>ganaste</span>'
-        '<span><span class="muestra perdio"></span>perdiste</span></div></div>'
+        f'<div class="marcador"><span class="tanto">{human}</span><span class="tanto">-</span>'
+        f'<span class="tanto">{bot}</span><span>vos</span><span></span><span>bot</span>'
+        f'<span class="mano {side}">(mano)</span></div>'
     )
 
 
-def info_text(session: Session) -> str:
-    """Left column, top: score and who is mano."""
-    score = f"### Vos {session.score[HUMAN]} · Bot {session.score[BOT]}"
-    return f"{score}\n\nEs mano: **{'vos' if session.state.mano == HUMAN else 'el bot'}**"
+def score_table_html(session: Session) -> str:
+    """The score on the table, on a phone: stacked (the gap beside the bot's cards is narrow and
+    tall), each player's points over its name, and "(mano)" under the mano's name."""
+    parts = []
+    for player, name in ((HUMAN, "vos"), (BOT, "bot")):
+        mano = '<span class="mano">(mano)</span>' if session.state.mano == player else ""
+        parts.append(
+            f'<span class="tanto">{session.score[player]}</span>'
+            f'<span class="nombre">{name}</span>{mano}'
+        )
+    return f'<div class="marcador-mesa">{"".join(parts)}</div>'
 
 
 def log_text(session: Session) -> str:
@@ -570,9 +577,8 @@ def render(session: Session):
         call_buttons.append(gr.Button(visible=visible))
     return [
         session,
-        info_text(session),
+        score_html(session),
         log_text(session),
-        chart_html(session),
         table_html(session),
         status_text(session),
         *call_buttons,
@@ -608,23 +614,26 @@ def next_hand(session: Session):
 def build_page() -> gr.Blocks:
     with gr.Blocks(title="TrucoBot", fill_width=True) as page:
         session = gr.State()
-        with gr.Row():
+        with gr.Row(elem_classes="principal"):
             with gr.Column(scale=1, min_width=220, elem_classes="columna-izquierda"):
-                gr.Markdown("# TrucoBot\nTruco con envido, 1 contra 1, sin flor.")
-                info = gr.Markdown()
+                gr.Markdown(
+                    "# TrucoBot\nTruco con envido, 1 contra 1, sin flor.", elem_classes="titulo"
+                )
+                info = gr.HTML(elem_classes="marcador-columna")
                 log = gr.Markdown(elem_classes="registro")
-                chart = gr.HTML(elem_classes="grafico-bloque")
-            with gr.Column(scale=3):
+            with gr.Column(scale=3, elem_classes="columna-mesa"):
                 table = gr.HTML(js_on_load=TABLE_JS)
-            with gr.Column(scale=1, min_width=220):
-                gr.Markdown("### Cantos")
-                status = gr.Markdown()
+            with gr.Column(scale=1, min_width=220, elem_classes="columna-cantos"):
+                gr.Markdown("### Cantos", elem_classes="titulo-cantos")
+                status = gr.Markdown(elem_classes="estado")
                 call_buttons = [
                     gr.Button(LABELS[action], visible=False, elem_classes=kind)
                     for action, kind in CALL_BUTTONS
                 ]
-                next_button = gr.Button("Nueva mano", variant="primary", visible=False)
-        outputs = [session, info, log, chart, table, status, *call_buttons, next_button]
+                next_button = gr.Button(
+                    "Nueva mano", variant="primary", visible=False, elem_classes="nueva-mano"
+                )
+        outputs = [session, info, log, table, status, *call_buttons, next_button]
 
         page.load(start, outputs=outputs)
         events = {"outputs": outputs, "show_progress": "hidden"}
