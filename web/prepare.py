@@ -35,7 +35,6 @@ def main() -> None:
     rng = np.random.default_rng()
     state = app.deal(game, app.BOT, rng)
     bot.action(state, rng)  # the bot's decision
-    app.truco_win_share(state.mano, state.cards)  # the chart of points by advantage
     print(f"numba compiled ({time.perf_counter() - start:.0f} s)", flush=True)
 
 
