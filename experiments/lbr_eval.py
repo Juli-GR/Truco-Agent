@@ -16,10 +16,12 @@ played:
 At the end, lbr and lbr_stderr are also logged to the MCCFR run, at the step of the checkpoint's
 iteration (next to the vs_<opponent> metrics of experiments/truco_mccfr_eval.py).
 
-Resuming: running the same command again (same run dir and checkpoint) continues where it
-stopped, with the configuration saved in the output dir. Each deal has its own seed (derived from
-`--seed` and its index), so a resumed run gives exactly the same values as an uninterrupted one,
-whatever the threads.
+Resuming: running the command again on the same run dir and checkpoint continues where it
+stopped, with the configuration saved in the output dir. `--deals` and `--block` may change on
+resume (e.g. a timing test with `--deals 200`, then `--deals 100000` keeps those 200 deals);
+`--rollouts` and `--seed` may not, since the values would mix two configurations. Each deal has its
+own seed (derived from `--seed` and its index, the same whatever the total), so a resumed run gives
+exactly the same values as an uninterrupted one, whatever the threads.
 
 Only the keys and the average strategy are loaded (not the regrets). `--mmap` maps them instead of
 reading them into RAM, to run next to a training; LBR reads the table at random, so it is slower.
@@ -55,6 +57,8 @@ from truco.tracking import REPO_ROOT, setup_experiment
 EXPERIMENTS = {"truco": "truco-lbr", "hand": "truco-envido-lbr"}
 VALUES_FILE = "values.npy"  # LBR's points per deal (rows) and seat (columns), deals done so far
 Z_95 = 1.96
+DEFAULTS = {"deals": 100_000, "block": 1000, "rollouts": 500, "seed": 0}
+CHANGEABLE = ("deals", "block")  # options that may change when resuming
 
 
 def load_policy_tables(checkpoint: Path, mmap: bool) -> mccfr.Tables:
@@ -93,11 +97,15 @@ def summary(values: np.ndarray) -> dict[str, float]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("run_dir", type=Path, help="MCCFR run dir (results/mccfr/...)")
-    parser.add_argument("--deals", type=int, default=100_000, help="duplicate deals in total")
-    parser.add_argument("--block", type=int, default=1000, help="deals per block")
-    parser.add_argument("--rollouts", type=int, default=500, help="rollouts per LBR action")
+    parser.add_argument(
+        "--deals", type=int, help=f"duplicate deals in total (default {DEFAULTS['deals']:,})"
+    )
+    parser.add_argument("--block", type=int, help=f"deals per block (default {DEFAULTS['block']})")
+    parser.add_argument(
+        "--rollouts", type=int, help=f"rollouts per LBR action (default {DEFAULTS['rollouts']})"
+    )
     parser.add_argument("--threads", type=int, default=8)
-    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--seed", type=int, help=f"default {DEFAULTS['seed']}")
     parser.add_argument("--mmap", action="store_true", help="map the tables instead of loading")
     args = parser.parse_args()
 
@@ -114,9 +122,21 @@ def main() -> None:
 
     out_dir = REPO_ROOT / "results" / "lbr" / args.run_dir.name / checkpoint.name
     config_path = out_dir / CONFIG_FILE
+    given = {name: getattr(args, name) for name in DEFAULTS if getattr(args, name) is not None}
     if config_path.exists():
         config = json.loads(config_path.read_text())
         values = np.load(out_dir / VALUES_FILE) if (out_dir / VALUES_FILE).exists() else None
+        for name, value in given.items():
+            if value == config[name]:
+                continue
+            if name not in CHANGEABLE:
+                raise SystemExit(
+                    f"{out_dir} was run with --{name} {config[name]}; to use {value}, "
+                    "delete that folder and start again."
+                )
+            print(f"--{name}: {config[name]:,} -> {value:,}")
+            config[name] = value
+        config_path.write_text(json.dumps(config, indent=2))
         print(f"Resuming {out_dir} ({0 if values is None else len(values):,} deals done)")
     else:
         out_dir.mkdir(parents=True)
@@ -126,10 +146,8 @@ def main() -> None:
             "iteration": iteration,
             "game": game_name,
             "key": key,
-            "deals": args.deals,
-            "block": args.block,
-            "rollouts": args.rollouts,
-            "seed": args.seed,
+            **DEFAULTS,
+            **given,
         }
         values = None
     if values is None:
@@ -155,6 +173,11 @@ def main() -> None:
             flush=True,
         )
 
+        if len(values) >= config["deals"]:
+            print(
+                f"Already done: {len(values):,} deals. Pass a larger --deals to play more.",
+                flush=True,
+            )
         while len(values) < config["deals"]:
             done = len(values)
             block_seeds = seeds[done : done + config["block"]]
