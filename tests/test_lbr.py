@@ -6,9 +6,10 @@ import pytest
 
 import truco.games.hand  # noqa: F401  (registers the game)
 import truco.games.truco  # noqa: F401  (registers the game)
+from truco.agents.hand_rivales import HAND_RIVALES
 from truco.algorithms import mccfr, mccfr_hand
 from truco.algorithms.hand_abstraction import CLOSED_MATAS
-from truco.evaluation import lbr
+from truco.evaluation import lbr, policy_lbr
 from truco.games.hand import hands
 from truco.games.truco import sample_deal
 from truco.tracking import REPO_ROOT
@@ -117,6 +118,45 @@ def test_belief_matches_brute_force_posterior(hand_tables):
             for hand, w in expected.items():
                 assert got[hand] == pytest.approx(w, rel=1e-6)
             assert tuple(start.cards[1 - seat]) in got  # the real hand is never discarded
+
+
+def test_python_belief_matches_numba_belief(hand_tables):
+    game = pyspiel.load_game("truco_con_envido")
+    policy = mccfr_hand.HandMCCFRPolicy(hand_tables, CLOSED_MATAS)
+    for seed in range(2):
+        start, history, _ = play_with_policy(game, policy, seed)
+        deal = np.array([*start.cards[0], *start.cards[1]])
+        for seat in range(2):
+            belief = policy_lbr.Belief(game, start.mano, start.cards[seat], seat)
+            real = start.clone()
+            for action in history:
+                player = real.current_player()
+                real.apply_action(action)
+                belief.update(policy, action, player, real)
+            candidates, weights = lbr.belief(
+                lbr.HAND,
+                lbr.deck(lbr.HAND),
+                deal,
+                start.mano,
+                seat,
+                np.array(history),
+                hand_tables.keys,
+                hand_tables.strategy_sum,
+                CLOSED_MATAS,
+            )
+            expected = {tuple(h): w for h, w in zip(candidates, weights, strict=True)}
+            got = dict(zip(belief.hands, belief.weights, strict=True))
+            assert got.keys() == expected.keys()
+            for hand, w in expected.items():
+                assert got[hand] == pytest.approx(w, rel=1e-6, abs=1e-12)
+
+
+def test_python_lbr_exploits_the_random_opponent():
+    game = pyspiel.load_game("truco_con_envido")
+    values = np.array(
+        [policy_lbr.play_deal(game, HAND_RIVALES["aleatorio"], s, 10).mean() for s in range(30)]
+    )
+    assert values.mean() > 3 * values.std(ddof=1) / np.sqrt(len(values))
 
 
 def test_values_do_not_depend_on_threads():
